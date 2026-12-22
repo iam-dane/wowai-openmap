@@ -23,7 +23,8 @@ local VIEW_STRATA, VIEW_LEVEL = "HIGH", 9400 -- onView: OpenMap's icons are in t
 local WORLD = 947                    -- Azeroth's map, which OpenMap's stitched world is laid out on
 local CIRCLE = "Interface\\CHARACTERFRAME\\TempPortraitAlphaMask"
 
--- WoW AI's colours (its table is private).
+-- WoW AI's colours (its table is private). These, and how pins and lines are drawn, come from
+-- WoW AI's Map.lua: MIT, Copyright (c) 2026 chelinho139 (LICENSE.txt).
 local KIND_COLOR = {
 	ore = { 0.95, 0.6, 0.25 }, herb = { 0.35, 0.95, 0.35 }, quest = { 1, 0.85, 0 }, turnin = { 0.35, 0.8, 1 },
 	kill = { 1, 0.3, 0.3 }, loot = { 1, 0.5, 0.85 }, object = { 0.8, 0.6, 1 }, explore = { 0.5, 1, 1 },

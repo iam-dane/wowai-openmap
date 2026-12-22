@@ -35,3 +35,7 @@ Open the map, then type `/aiopenmap`. It says whether the add-on is on, what it 
 `npm install`, then `npm test`. The tests run the add-on with WoW AI's real `Map.lua`, read from the default game folder; set `WOWAI_DIR` to a different `WoWAI` folder if yours is elsewhere. OpenMap and the game itself are simulated.
 
 Written against WoW AI 0.6.0 and OpenMap v0.8.19.2 (API version 7).
+
+## License and credits
+
+[MIT](LICENSE). The pin colours and the way pins and lines are drawn come from [WoW AI](https://github.com/chelinho139/wow-ai) by chelinho139, also MIT. [OpenMap](https://github.com/openmap-world/openmap) is used through its public interface; none of its code is included.
