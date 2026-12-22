@@ -3,6 +3,7 @@
 A small add-on for World of Warcraft: Forever that shows [WoW AI](https://github.com/chelinho139/wow-ai)'s map routes and pins on [OpenMap](https://github.com/openmap-world/openmap)'s seamless world map. Neither add-on's files are changed.
 
 - Routes and pins appear above OpenMap's map, across zone borders.
+- They stay on the map in combat, when OpenMap switches to a map view of its own.
 - Hover a pin for its label; click it to navigate there.
 - `/aimap` and the navigator arrow work as before.
 - When OpenMap is showing Blizzard's own map, WoW AI draws its routes itself.
@@ -22,11 +23,10 @@ Open the map, then type `/aiopenmap`. It says whether the add-on is on, what it 
 
 - WoW AI starts supporting OpenMap itself
 - an update to either add-on changes something it needs
-- drawing fails with an error
+- drawing fails with an error (if that happens in combat, only drawing in combat is turned off)
 
 ## Not supported yet
 
-- Routes while the map is open in combat (they come back when combat ends)
 - OpenMap's controller view
 - Herb and ore spots from the optional `WoWAI_Nodes` add-on
 

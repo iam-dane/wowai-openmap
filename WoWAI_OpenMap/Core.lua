@@ -6,13 +6,21 @@
 -- own, above the art, wherever they are on the stitched world. While OpenMap isn't showing
 -- its stitched map, WoW AI's own drawing is used, untouched.
 --
+-- There are two surfaces to draw on, one in use at a time:
+--   onMap   a child of the map's canvas, which carries it along as it pans and zooms.
+--   onView  in combat OpenMap makes that canvas see-through and shows its art on a view of its
+--           own above it. This one lies over that, and is laid out here from OpenMapAPI.GetView().
+--
 -- What it relies on:
 --   WoWAIMap.Refresh / .Navigate, WoWAIMapDB = { map = { layers }, hidden, nav }
---   OpenMapAPI (major 1): IsStitched, ArtTopLevel, WorldFromMap, MapFromWorld, RegisterCallback
+--   OpenMapAPI (major 1): IsStitched, ArtTopLevel, WorldFromMap, MapFromWorld, RegisterCallback;
+--   for combat also GetView, and that the canvas's alpha is 0 while OpenMap's own view is up
 
 local PIN_SIZE, LINE_WIDTH = 16, 2.5 -- on-screen size, as WoW AI's
 local ABOVE_ART = 2                  -- our overlay, this many levels over OpenMap's art
 local PIN_LEVEL, CURRENT_LEVEL = 10, 20 -- pins over the overlay; the navigator's stop on top
+local VIEW_STRATA, VIEW_LEVEL = "HIGH", 9400 -- onView: OpenMap's icons are in this strata too, from about 9300
+local WORLD = 947                    -- Azeroth's map, which OpenMap's stitched world is laid out on
 local CIRCLE = "Interface\\CHARACTERFRAME\\TempPortraitAlphaMask"
 
 -- WoW AI's colours (its table is private).
@@ -28,14 +36,20 @@ local reason
 local original           -- WoW AI's own Refresh
 local theirs             -- WoW AI's overlay
 local checkedNative = false
-local overlay
-local pins, pinCount = {}, 0
-local lines, lineCount = {}, 0
+local onMap, onView      -- the surfaces: { frame, pins, pinCount, lines, lineCount, Look, Place, look = {...} }
+local current            -- the one in use, nil while WoW AI draws by itself
+local viewError          -- why onView was given up, if it was
 local callbacks = {}     -- our key for OpenMap's callbacks
 
 local function Print(msg) print("|cff66ccff[WoW AI: OpenMap]|r " .. msg) end
 
 local function Stitched() return OpenMapAPI.IsStitched() and true or false end
+
+-- OpenMap's combat view is up. (Its controller view hides the canvas too, but isn't "stitched".)
+local function InOwnView()
+	return WorldMapFrame:GetCanvas():GetAlpha() < 0.01
+		and not (type(OpenMapAPI.Showing) == "function" and OpenMapAPI.Showing() == "pad")
+end
 
 local function CanvasScale()
 	local s = WorldMapFrame:GetCanvasScale()
@@ -50,7 +64,7 @@ end
 local function FindTheirs()
 	if theirs then return end
 	for _, f in ipairs({ WorldMapFrame:GetCanvas():GetChildren() }) do
-		if f ~= overlay and type(f.drawnScale) == "number" and f:GetScript("OnUpdate") then
+		if type(f.drawnScale) == "number" and f:GetScript("OnUpdate") then
 			theirs = f
 			return
 		end
@@ -59,11 +73,17 @@ end
 
 local Refresh
 
+-- Shows one surface and hides the other; with neither, WoW AI's overlay.
+local function Use(surface)
+	current = surface
+	for _, s in ipairs({ onMap, onView }) do s.frame:SetShown(s == surface) end
+	if theirs then theirs:SetShown(surface == nil) end
+end
+
 -- Gives everything back to WoW AI for the rest of the session.
 local function TurnOff(why)
 	state, reason = "off", why
-	if overlay then overlay:Hide() end
-	if theirs then theirs:Show() end
+	Use(nil)
 	if WoWAIMap.Refresh == Refresh then WoWAIMap.Refresh = original end
 end
 
@@ -91,8 +111,8 @@ local function ShowTip(self)
 	GameTooltip:Show()
 end
 
-local function NewPin()
-	local b = CreateFrame("Button", nil, overlay)
+local function NewPin(parent)
+	local b = CreateFrame("Button", nil, parent)
 	b:SetSize(PIN_SIZE, PIN_SIZE)
 	b.ring = b:CreateTexture(nil, "ARTWORK")
 	b.ring:SetPoint("CENTER")
@@ -111,135 +131,201 @@ local function NewPin()
 	return b
 end
 
--- Sizes are divided by the canvas's scale, to stay the same on screen at any zoom.
-local function SizePin(b, scale)
-	b:SetScale(scale)
-	b:ClearAllPoints()
-	b:SetPoint("CENTER", overlay, "TOPLEFT", b.x / scale, -b.y / scale)
+-- OpenMap doesn't let a frame level on the canvas change in combat, so neither do we:
+-- PLAYER_REGEN_ENABLED draws again. onView isn't on the canvas.
+local function SetLevel(surface, frame, level)
+	if frame:GetFrameLevel() ~= level and (surface == onView or not InCombatLockdown()) then frame:SetFrameLevel(level) end
 end
 
-local function AddLine(x1, y1, x2, y2, color, scale)
-	lineCount = lineCount + 1
-	local l = lines[lineCount]
-	if not l then
-		l = overlay:CreateLine(nil, "ARTWORK")
-		lines[lineCount] = l
+local function AddPin(s, layer, index, u, v, color, isCurrent)
+	s.pinCount = s.pinCount + 1
+	local b = s.pins[s.pinCount]
+	if not b then
+		b = NewPin(s.frame)
+		s.pins[s.pinCount] = b
 	end
-	l:SetThickness(LINE_WIDTH * scale)
+	local label, ring = layer.points[index][4], isCurrent and 1 or 0
+	b.u, b.v = u, v
+	b.title, b.label = layer.title or layer.name, (label and label ~= "") and label or layer.name
+	b.layer, b.index = layer.name, index
+	b.dot:SetVertexColor(color[1], color[2], color[3], 1)
+	b.ring:SetVertexColor(ring, ring, ring, 0.9)
+	b.num:SetText(layer.ordered and tostring(index) or "")
+	SetLevel(s, b, s.frame:GetFrameLevel() + (isCurrent and CURRENT_LEVEL or PIN_LEVEL))
+end
+
+local function AddLine(s, u1, v1, u2, v2, color)
+	s.lineCount = s.lineCount + 1
+	local l = s.lines[s.lineCount]
+	if not l then
+		l = s.frame:CreateLine(nil, "ARTWORK")
+		s.lines[s.lineCount] = l
+	end
+	l.u1, l.v1, l.u2, l.v2 = u1, v1, u2, v2
 	l:SetColorTexture(color[1], color[2], color[3], 0.75)
-	l:SetStartPoint("TOPLEFT", overlay, x1, -y1)
-	l:SetEndPoint("TOPLEFT", overlay, x2, -y2)
-	l:Show()
 end
 
--- A frame level on the map can't change in combat: PLAYER_REGEN_ENABLED draws again.
-local function SetLevel(frame, level)
-	if frame:GetFrameLevel() ~= level and not InCombatLockdown() then frame:SetFrameLevel(level) end
-end
-
-local function DrawLayer(l, mapID, w, h, scale, nav)
-	local prevX, prevY, firstX, firstY, firstColor
-	for i, p in ipairs(l.points) do
-		local x, y
+-- A layer's pins and lines, at their points on the stitched world. Layout puts them on screen.
+local function AddLayer(s, layer, nav)
+	local prevU, prevV, firstU, firstV, firstColor
+	for i, p in ipairs(layer.points) do
 		local u, v = OpenMapAPI.WorldFromMap(p[1], p[2] / 100, p[3] / 100)
-		if u then x, y = OpenMapAPI.MapFromWorld(mapID, u, v) end
-		if x then
-			-- Outside the map underneath is fine: the stitched map shows it, and the view clips the rest.
-			x, y = x * w, y * h
+		if u then
 			local color = KIND_COLOR[p[5]] or KIND_COLOR.poi
-			if l.ordered and prevX then AddLine(prevX, prevY, x, y, color, scale) end
-			prevX, prevY = x, y
-			if not firstX then firstX, firstY, firstColor = x, y, color end
-
-			pinCount = pinCount + 1
-			local b = pins[pinCount]
-			if not b then
-				b = NewPin()
-				pins[pinCount] = b
-			end
-			local current = nav and nav.layer == l.name and nav.index == i
-			local ring = current and 1 or 0
-			b.title, b.label = l.title or l.name, (p[4] and p[4] ~= "") and p[4] or l.name
-			b.layer, b.index = l.name, i
-			b.dot:SetVertexColor(color[1], color[2], color[3], 1)
-			b.ring:SetVertexColor(ring, ring, ring, 0.9)
-			b.num:SetText(l.ordered and tostring(i) or "")
-			SetLevel(b, overlay:GetFrameLevel() + (current and CURRENT_LEVEL or PIN_LEVEL))
-			b.x, b.y = x, y
-			SizePin(b, scale)
-			b:Show()
+			if layer.ordered and prevU then AddLine(s, prevU, prevV, u, v, color) end
+			AddPin(s, layer, i, u, v, color, nav and nav.layer == layer.name and nav.index == i)
+			prevU, prevV = u, v
+			if not firstU then firstU, firstV, firstColor = u, v, color end
 		else
-			prevX = nil -- a point off the stitched world breaks the line
+			prevU = nil -- a point off the stitched world breaks the line
 		end
 	end
-	if l.loop and l.ordered and prevX and #l.points > 2 then
-		AddLine(prevX, prevY, firstX, firstY, firstColor, scale)
+	if layer.loop and layer.ordered and prevU and #layer.points > 2 then
+		AddLine(s, prevU, prevV, firstU, firstV, firstColor)
 	end
 end
 
--- The view zoomed, or OpenMap put another map underneath: it does that a moment after a zoom or a
--- pan, telling us of the map before it sets that map's scale, which can be several times the last.
--- Followed at once (OnCanvasScaleChanged), or a frame shows with the pins at the wrong size.
-local function Follow()
-	if state ~= "on" or not overlay or not overlay:IsShown() or not WorldMapFrame:IsShown() then return end
-	if WorldMapFrame:GetMapID() ~= overlay.forMap or WorldMapFrame:GetCanvas():GetWidth() ~= overlay.forWidth then
-		return Refresh()
+-- Has what the surface is laid out by changed? Notes what it is now.
+local function Moved(s)
+	local moved = false
+	for i, value in ipairs({ s.Look() }) do
+		if s.look[i] ~= value then s.look[i], moved = value, true end
 	end
-	local canvasScale = CanvasScale()
-	if canvasScale == overlay.forScale then return end
-	overlay.forScale = canvasScale
-	for i = 1, pinCount do SizePin(pins[i], 1 / canvasScale) end
-	for i = 1, lineCount do lines[i]:SetThickness(LINE_WIDTH / canvasScale) end
+	return moved
 end
 
-local function BuildOverlay()
-	local canvas = WorldMapFrame:GetCanvas()
-	overlay = CreateFrame("Frame", nil, canvas)
-	overlay:SetAllPoints(canvas)
-	overlay:SetScript("OnUpdate", Follow) -- (for a change the map doesn't tell of)
+-- Everything put where the view has it. Off the view is fine: it's clipped there. Sizes are
+-- divided by the surface's scale, to stay the same on screen at any zoom.
+local function Layout(s)
+	local frame, Place, scale = s.frame, s.Place, 1 / s.Scale()
+	for i = 1, s.pinCount do
+		local b = s.pins[i]
+		local x, y = Place(b.u, b.v)
+		b:SetScale(scale)
+		b:ClearAllPoints()
+		b:SetPoint("CENTER", frame, "TOPLEFT", x / scale, -y / scale)
+		b:Show()
+	end
+	for i = 1, s.lineCount do
+		local l = s.lines[i]
+		local x1, y1 = Place(l.u1, l.v1)
+		local x2, y2 = Place(l.u2, l.v2)
+		l:SetThickness(LINE_WIDTH * scale)
+		l:SetStartPoint("TOPLEFT", frame, x1, -y1)
+		l:SetEndPoint("TOPLEFT", frame, x2, -y2)
+		l:Show()
+	end
 end
 
-local function Draw()
-	if not overlay then BuildOverlay() end
-	FindTheirs()
-	if theirs then theirs:Hide() end
-	overlay:Show()
-	for i = 1, pinCount do pins[i]:Hide() end
-	for i = 1, lineCount do lines[i]:Hide() end
-	pinCount, lineCount = 0, 0
-
-	local canvas, mapID, canvasScale = WorldMapFrame:GetCanvas(), WorldMapFrame:GetMapID(), CanvasScale()
-	local w, h = canvas:GetWidth(), canvas:GetHeight()
-	overlay.forMap, overlay.forWidth, overlay.forScale = mapID, w, canvasScale
-	local top = OpenMapAPI.ArtTopLevel()
-	if type(top) == "number" then SetLevel(overlay, top + ABOVE_ART) end
-
+local function Draw(s)
+	Use(s)
+	s.Raise()
+	for i = 1, s.pinCount do s.pins[i]:Hide() end
+	for i = 1, s.lineCount do s.lines[i]:Hide() end
+	s.pinCount, s.lineCount = 0, 0
+	Moved(s)
 	local db = WoWAIMapDB
-	if not mapID or not db or not db.map then return end
-	for _, l in ipairs(db.map.layers or {}) do
-		if not (db.hidden and db.hidden[l.name]) then DrawLayer(l, mapID, w, h, 1 / canvasScale, db.nav) end
+	if not WorldMapFrame:GetMapID() or not db or not db.map then return end
+	for _, layer in ipairs(db.map.layers or {}) do
+		if not (db.hidden and db.hidden[layer.name]) then AddLayer(s, layer, db.nav) end
 	end
+	Layout(s)
 end
 
--- In place of WoWAIMap.Refresh. An error here must not reach WoW AI, which calls this while
--- it handles the agent's reply: it is reported once, and WoW AI draws by itself again.
+local function NewSurface(frame)
+	return { frame = frame, pins = {}, pinCount = 0, lines = {}, lineCount = 0, look = {} }
+end
+
+local function BuildOnMap()
+	local canvas = WorldMapFrame:GetCanvas()
+	local s = NewSurface(CreateFrame("Frame", nil, canvas))
+	s.frame:SetAllPoints(canvas)
+	s.Scale = CanvasScale
+	function s.Look() return WorldMapFrame:GetMapID(), canvas:GetWidth(), canvas:GetHeight(), CanvasScale() end
+	function s.Place(u, v)
+		local x, y = OpenMapAPI.MapFromWorld(s.look[1], u, v)
+		return x * s.look[2], y * s.look[3]
+	end
+	function s.Raise()
+		local top = OpenMapAPI.ArtTopLevel()
+		if type(top) == "number" then SetLevel(s, s.frame, top + ABOVE_ART) end
+	end
+	return s
+end
+
+-- The view's centre is the world point u, v; at zoom 1 the whole world just fits it.
+local function BuildOnView()
+	local view = WorldMapFrame.ScrollContainer
+	local layers = C_Map.GetMapArtLayers(WORLD)
+	local art = layers and layers[1]
+	local clip = CreateFrame("Frame", nil, view or WorldMapFrame)
+	clip:SetAllPoints()
+	clip:SetClipsChildren(true)
+	local s = NewSurface(CreateFrame("Frame", nil, clip))
+	s.frame:SetAllPoints(clip)
+	if not view or not art or type(OpenMapAPI.GetView) ~= "function" then viewError = "not available in this version" end
+	function s.Scale() return 1 end
+	function s.Look()
+		local u, v, zoom = OpenMapAPI.GetView()
+		return u, v, zoom, view:GetWidth(), view:GetHeight()
+	end
+	function s.Place(u, v)
+		local look = s.look
+		local w, h = look[4], look[5]
+		local px = math.min(w / art.layerWidth, h / art.layerHeight) * look[3]
+		return w / 2 + (u - look[1]) * art.layerWidth * px, h / 2 + (v - look[2]) * art.layerHeight * px
+	end
+	function s.Raise()
+		if clip:GetFrameStrata() ~= VIEW_STRATA then clip:SetFrameStrata(VIEW_STRATA) end
+		SetLevel(s, clip, VIEW_LEVEL)
+		SetLevel(s, s.frame, VIEW_LEVEL + 1)
+	end
+	return s
+end
+
+-- An error of ours must not reach WoW AI, which calls Refresh while it handles the agent's reply.
+-- Reported once. In the combat view only that is given up; elsewhere WoW AI draws by itself again.
+local function Safely(fn)
+	local ok, err = pcall(fn)
+	if ok then return end
+	if current == onView then
+		viewError = tostring(err)
+		Use(onMap) -- (unseen until combat ends, and drawn again then)
+		Print("can't show routes in combat after an error. /aiopenmap says more.")
+	else
+		TurnOff("an error: " .. tostring(err))
+		Print("stopped after an error; WoW AI draws its own map again. /aiopenmap says more.")
+	end
+	geterrorhandler()(err)
+end
+
+local function Wanted() return InOwnView() and not viewError and onView or onMap end
+
+-- The view moved, or OpenMap changed what's under it. On the map: it puts another map underneath a
+-- moment after a zoom or a pan, telling us of the map before it sets that map's scale, which can be
+-- several times the last. Followed at once (OnCanvasScaleChanged), or a frame shows with the pins at
+-- the wrong size. Each frame too: for combat's view, and for a change nothing tells of.
+local function Follow()
+	if state ~= "on" or not current or not WorldMapFrame:IsShown() then return end
+	if not Stitched() then return Refresh() end
+	Safely(function()
+		if Wanted() ~= current then Draw(Wanted()) elseif Moved(current) then Layout(current) end
+	end)
+end
+
+-- In place of WoWAIMap.Refresh.
 function Refresh()
 	if state ~= "on" then return original() end
 	if not WorldMapFrame:IsShown() then return end
 	if not Stitched() then
-		if overlay then overlay:Hide() end
-		if theirs then theirs:Show() end
+		Use(nil)
 		return original()
 	end
-	local ok, err = pcall(function()
+	Safely(function()
 		if HandledByWoWAI() then return TurnOff("this version of WoW AI supports OpenMap itself") end
-		Draw()
+		FindTheirs()
+		Draw(Wanted())
 	end)
-	if not ok then
-		TurnOff("an error: " .. tostring(err))
-		Print("stopped after an error; WoW AI draws its own map again. /aiopenmap says more.")
-		geterrorhandler()(err)
-	end
 end
 
 ---------------------------------------------------------------------------
@@ -267,6 +353,9 @@ local function Setup()
 		return
 	end
 	state = "on"
+	onMap, onView = BuildOnMap(), BuildOnView()
+	Use(nil)
+	CreateFrame("Frame", nil, WorldMapFrame):SetScript("OnUpdate", Follow)
 	original = WoWAIMap.Refresh
 	WoWAIMap.Refresh = Refresh
 	-- WoW AI hooked these with its own function, so replacing it doesn't reach them.
@@ -286,8 +375,10 @@ SlashCmdList["WOWAIOPENMAP"] = function()
 	end
 	Print(string.format("on. OpenMap's map in use: %s, map %s, scale %.2f",
 		Stitched() and "yes" or "no", tostring(WorldMapFrame:GetMapID()), CanvasScale()))
-	Print(string.format("last drawn: %d pin(s), %d line(s). Levels: art %s, ours %s, WoW AI's %s", pinCount, lineCount,
-		tostring(OpenMapAPI.ArtTopLevel()), overlay and overlay:GetFrameLevel() or "none", theirs and theirs:GetFrameLevel() or "not found"))
+	Print(string.format("on the map: %d pin(s), %d line(s). Levels: art %s, ours %s, WoW AI's %s", onMap.pinCount, onMap.lineCount,
+		tostring(OpenMapAPI.ArtTopLevel()), onMap.frame:GetFrameLevel(), theirs and theirs:GetFrameLevel() or "not found"))
+	Print("in combat: " .. (viewError or string.format("%d pin(s), %d line(s) last drawn%s", onView.pinCount, onView.lineCount,
+		current == onView and ", showing now" or "")))
 end
 
 local ev = CreateFrame("Frame")

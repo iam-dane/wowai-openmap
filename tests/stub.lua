@@ -5,7 +5,7 @@ local meta = { __index = M }
 local noop = function() end
 for _, n in ipairs({ "SetTexture", "SetVertexColor", "SetTextColor", "RegisterForClicks", "SetColorTexture",
 	"SetOwner", "AddLine", "SetBackdrop", "SetBackdropColor", "SetMovable", "EnableMouse", "RegisterForDrag",
-	"SetJustifyH", "SetWordWrap", "SetRotation", "SetAllPoints" }) do M[n] = noop end
+	"SetJustifyH", "SetWordWrap", "SetRotation", "SetAllPoints", "SetClipsChildren" }) do M[n] = noop end
 local function New(kind, parent)
 	local f = setmetatable({ kind = kind, parent = parent, shown = true, scripts = {}, hooks = {}, children = {}, regions = {}, level = parent and parent.level + 1 or 0, w = 0, h = 0 }, meta)
 	return f
@@ -24,7 +24,11 @@ function M:GetWidth() return self.kind == "Frame" and self.parent and self.w == 
 function M:GetHeight() return self.kind == "Frame" and self.parent and self.h == 0 and self.parent:GetHeight() or self.h end
 function M:GetFrameLevel() return self.level end
 function M:SetFrameLevel(l)
-	if STUB.combat then error("frame level set in combat") end
+	local p = self
+	while p do
+		if STUB.combat and p == WorldMapFrame:GetCanvas() then error("frame level set on the canvas in combat") end
+		p = p.parent
+	end
 	local d = l - self.level
 	self.level = l
 	for _, c in ipairs(self.children) do c.level = c.level + d end
@@ -45,6 +49,11 @@ function M:Show()
 	end
 end
 function M:Hide() self.shown = false end
+function M:SetShown(on) if on then self:Show() else self:Hide() end end
+function M:SetAlpha(a) self.alpha = a end
+function M:GetAlpha() return self.alpha or 1 end
+function M:SetFrameStrata(v) self.strata = v end
+function M:GetFrameStrata() return self.strata or "MEDIUM" end
 function M:IsShown() return self.shown end
 function M:SetScript(n, fn) self.scripts[n] = fn end
 function M:GetScript(n) return self.scripts[n] end
@@ -66,12 +75,15 @@ C_Map = {
 	GetBestMapForUnit = function() return 1432 end,
 	GetPlayerMapPosition = function() end,
 	GetMapRectOnMap = function() end,
+	GetMapArtLayers = function() return { { layerWidth = 1000, layerHeight = 700 } } end,
 }
 WorldMapFrame = New("Frame")
 WorldMapFrame.shown = false
 local canvas = CreateFrame("Frame", nil, WorldMapFrame)
 canvas:SetSize(1000, 700)
 canvas.level = 0
+WorldMapFrame.ScrollContainer = CreateFrame("Frame", nil, WorldMapFrame)
+WorldMapFrame.ScrollContainer:SetSize(800, 600)
 function WorldMapFrame:GetCanvas() return canvas end
 function WorldMapFrame:GetMapID() return STUB.map end
 function WorldMapFrame:GetCanvasScale() return STUB.scale end
@@ -81,18 +93,38 @@ function WorldMapFrame:OnCanvasScaleChanged() end
 -- OpenMap: Loch Modan (1432) and Dun Morogh (1426) side by side on the stitched world, by the
 -- same linear rectangles as OpenMap's own ToWorld / FromWorld.
 local RECTS = { [1432] = { 0.2, 0.3, 0.3, 0.4 }, [1426] = { 0.1, 0.2, 0.3, 0.4 } }
-OM = { stitched = true, top = 2083, cb = {} }
+OM = { stitched = true, top = 2083, cb = {}, u = 0.24, v = 0.36, zoom = 25 }
 OpenMapAPI = {
 	major = 1, version = 7,
 	IsStitched = function() return OM.stitched end,
 	ArtTopLevel = function() return OM.top end,
 	WorldFromMap = function(m, x, y) local r = RECTS[m]; if r then return r[1] + x * (r[2] - r[1]), r[3] + y * (r[4] - r[3]) end end,
 	MapFromWorld = function(m, u, v) local r = RECTS[m]; if r then return (u - r[1]) / (r[2] - r[1]), (v - r[3]) / (r[4] - r[3]) end end,
+	GetView = function() if OM.stitched then return OM.u, OM.v, OM.zoom end end,
+	Showing = function() return OM.showing or "stitched" end,
 	RegisterCallback = function(_, e, fn) OM.cb[e] = fn end,
 }
 
--- Shown pins ("x,y,number" in canvas units) and lines of WoW AI's overlay (which = 1) or ours (2).
-function Overlay(which) return canvas.children[which] end
+-- A fight, as OpenMap's OwnViewStart / OwnViewStop have it.
+function STUB.Fight(on)
+	STUB.combat = on
+	canvas:SetAlpha(on and 0 or 1)
+	STUB.Frame()
+	if not on then STUB.Fire("PLAYER_REGEN_ENABLED"); STUB.RunTimers() end
+end
+-- One frame drawn: every OnUpdate under the shown map.
+function STUB.Frame(f)
+	f = f or WorldMapFrame
+	if not f.shown then return end
+	if f.scripts.OnUpdate then f.scripts.OnUpdate(f, 0.01) end
+	for _, c in ipairs({ f:GetChildren() }) do STUB.Frame(c) end
+end
+
+-- Shown pins ("x,y,number" in the surface's units) and lines: 1 WoW AI's overlay, 2 ours, 3 ours in combat.
+function Overlay(which)
+	if which == 3 then return WorldMapFrame.ScrollContainer.children[1].children[1] end
+	return canvas.children[which]
+end
 function Pins(which)
 	local out, o = {}, Overlay(which)
 	if o and o.shown then

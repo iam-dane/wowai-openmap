@@ -73,7 +73,7 @@ test('the map underneath changing (WoW AI\'s own hook) moves the pins and leaves
 
 test('zooming redraws the pins at the same screen size', () => {
   const vm = start();
-  vm.run('STUB.scale = 4; Overlay(2).scripts.OnUpdate(Overlay(2), 0.2)');
+  vm.run('STUB.scale = 4; STUB.Frame()');
   assert.equal(vm.get('Overlay(2).children[1].scale'), '0.25');
   assert.equal(ours(vm), '500,350,1 -500,350,2 200,140,3');
 });
@@ -115,7 +115,7 @@ test('on Blizzard\'s map WoW AI draws by itself, and ours comes back with OpenMa
 test('opened in combat: no frame level is touched until it ends', () => {
   const vm = start({ open: false });
   vm.run('STUB.combat = true');
-  // (WoW AI 0.6.0 sets its pins\' levels in combat itself; only ours are judged here)
+  // (WoW AI 0.6.0 sets its own pins\' levels in combat; only ours are judged here)
   vm.run('local m = getmetatable(WorldMapFrame).__index; local set = m.SetFrameLevel; m.SetFrameLevel = function(self, l) if STUB.combat and self.parent == Overlay(1) then return end return set(self, l) end');
   vm.run('WorldMapFrame:Show()');
   noErrors(vm);
@@ -130,7 +130,8 @@ test('steps aside for a WoW AI that raises itself above OpenMap\'s art', () => {
   assert.notEqual(raising, MAP);
   const vm = start({ map: raising });
   assert.equal(vm.get('Overlay(1).shown'), 'true');
-  assert.equal(vm.get('Overlay(2) == nil'), 'true');
+  assert.equal(ours(vm), '');
+  assert.equal(vm.get('Pins(3)'), '');
   noErrors(vm);
 });
 
@@ -153,5 +154,68 @@ test('an error while drawing is reported once and gives the map back to WoW AI',
 test('/aiopenmap says how things are, on and off', () => {
   const vm = start();
   vm.run('SlashCmdList.WOWAIOPENMAP("")');
-  assert.match(vm.get('STUB.prints[#STUB.prints]'), /3 pin\(s\), 2 line\(s\)\. Levels: art 2083, ours 2085, WoW AI's 2000/);
+  assert.match(vm.get('STUB.prints[#STUB.prints - 1]'), /3 pin\(s\), 2 line\(s\)\. Levels: art 2083, ours 2085, WoW AI's 2000/);
+  assert.match(vm.get('STUB.prints[#STUB.prints]'), /in combat: 0 pin/);
+});
+
+// The map at scale 2, scrolled to (.4, .6) of Loch Modan: OpenMap's GetView says .24, .36 at zoom 25.
+const FIGHT = 'STUB.scale = 2; STUB.Frame(); STUB.Fight(true)';
+
+test('in combat the route moves to a layer over OpenMap\'s own view, at the same place on screen', () => {
+  const vm = start();
+  vm.run(FIGHT);
+  // On the canvas pin 1 is at 500,350: from the view's middle (400,300 px) that's (500 - 400) * 2, (350 - 420) * 2.
+  assert.equal(vm.get('Pins(3)'), '600,160,1 -1400,160,2 0,-260,3');
+  assert.equal(vm.get('Lines(3)'), '2');
+  assert.equal(ours(vm), '');
+  assert.equal(vm.get('Overlay(3).parent.strata .. Overlay(3).parent.level'), 'HIGH9400');
+  assert.equal(vm.get('Overlay(3).children[1].level'), '9421'); // the stop navigated to
+  assert.equal(vm.get('Overlay(3).children[2].level'), '9411');
+  noErrors(vm);
+});
+
+test('in combat it follows a drag, a zoom, a pin click and a resize', () => {
+  const vm = start();
+  vm.run(FIGHT);
+  vm.run('OM.u = 0.25; OM.v = 0.35; STUB.Frame()');
+  assert.equal(vm.get('Pins(3)'), '400,300,1 -1600,300,2 -200,-120,3');
+  vm.run('OM.zoom = 50; STUB.Frame()');
+  assert.equal(vm.get('Pins(3)'), '400,300,1 -3600,300,2 -800,-540,3');
+  assert.equal(vm.get('Overlay(3).children[1].scale'), '1.0'); // the same size at any zoom
+  vm.run('WorldMapFrame.ScrollContainer:SetSize(1000, 600); STUB.Frame()');
+  assert.match(vm.get('Pins(3)'), /^500,300,1 /);
+  vm.run('local b = Overlay(3).children[2]; b.scripts.OnClick(b)');
+  assert.equal(vm.get('WoWAIMapDB.nav.index'), '2');
+  assert.equal(vm.get('Overlay(3).children[2].level'), '9421');
+  noErrors(vm);
+});
+
+test('the fight over, the route is back on the map; closing the map in one is fine too', () => {
+  const vm = start();
+  vm.run(FIGHT + '; STUB.Fight(false)');
+  assert.equal(ours(vm), '500,350,1 -500,350,2 200,140,3');
+  assert.equal(vm.get('Pins(3)'), '');
+  vm.run('STUB.Fight(true); WorldMapFrame:Hide(); STUB.Fight(false); WorldMapFrame:Show(); STUB.Frame()');
+  assert.equal(ours(vm), '500,350,1 -500,350,2 200,140,3');
+  assert.equal(vm.get('Overlay(2).level'), '2085');
+  noErrors(vm);
+});
+
+test('combat without OpenMap\'s own view, and the controller view, leave the map\'s layer in use', () => {
+  const vm = start();
+  vm.run('STUB.combat = true; STUB.Frame()');
+  assert.notEqual(ours(vm), '');
+  vm.run('STUB.combat = false; OM.showing = "pad"; WorldMapFrame:GetCanvas():SetAlpha(0); STUB.Frame()');
+  assert.equal(vm.get('Pins(3)'), '');
+  noErrors(vm);
+});
+
+test('an error in combat gives up only the combat layer', () => {
+  const vm = start();
+  vm.run('OpenMapAPI.GetView = function() error("boom") end; ' + FIGHT + '; STUB.Frame(); STUB.Frame()');
+  assert.equal(vm.get('#STUB.errors'), '1');
+  vm.run('STUB.Fight(false)');
+  assert.equal(ours(vm), '500,350,1 -500,350,2 200,140,3');
+  vm.run('SlashCmdList.WOWAIOPENMAP("")');
+  assert.match(vm.get('STUB.prints[#STUB.prints]'), /in combat: .*boom/);
 });
