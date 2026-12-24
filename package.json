@@ -1,6 +1,6 @@
 {
   "name": "wow-ai-openmap",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "license": "MIT",
   "description": "Shows WoW AI's map routes on OpenMap's seamless world map in WoW: Forever.",

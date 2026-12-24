@@ -1,10 +1,13 @@
 -- WoW AI: OpenMap. Draws WoW AI's map layers (routes, pins) on OpenMap's stitched world map.
 --
--- WoW AI draws on a private overlay at a fixed frame level, which OpenMap's art covers, and
--- only places points of the zone the map is on. This addon replaces WoWAIMap.Refresh (in
--- memory; no file of either addon is touched) and draws the same layers on an overlay of its
--- own, above the art, wherever they are on the stitched world. While OpenMap isn't showing
--- its stitched map, WoW AI's own drawing is used, untouched.
+-- This addon replaces WoWAIMap.Refresh (in memory; no file of either addon is touched) and
+-- draws WoW AI's layers on an overlay of its own, above the art, wherever they are on the
+-- stitched world. While OpenMap isn't showing its stitched map, WoW AI's own drawing is used,
+-- untouched.
+--
+-- WoW AI 0.6.0 draws under OpenMap's art, and only the zone the map is on. From 0.6.1 it draws
+-- above the art and across zones by itself, but not on OpenMap's combat view, and it follows a
+-- zoom up to a tenth of a second late. So this one takes over there too, and hides WoW AI's.
 --
 -- There are two surfaces to draw on, one in use at a time:
 --   onMap   a child of the map's canvas, which carries it along as it pans and zooms.
@@ -36,7 +39,6 @@ local state = "waiting"  -- "waiting" (not set up), "on", or "off" (reason says 
 local reason
 local original           -- WoW AI's own Refresh
 local theirs             -- WoW AI's overlay
-local checkedNative = false
 local onMap, onView      -- the surfaces: { frame, pins, pinCount, lines, lineCount, Look, Place, look = {...} }
 local current            -- the one in use, nil while WoW AI draws by itself
 local viewError          -- why onView was given up, if it was
@@ -61,9 +63,11 @@ end
 -- WoW AI's overlay
 ---------------------------------------------------------------------------
 
--- It's a local of WoW AI's: known by the scale it notes on it each time it draws.
+-- It's a local of WoW AI's: known by the scale it notes on it each time it draws. If it hasn't
+-- drawn yet it's made to, but not in combat: it sets frame levels on the canvas.
 local function FindTheirs()
 	if theirs then return end
+	if not InCombatLockdown() then original() end
 	for _, f in ipairs({ WorldMapFrame:GetCanvas():GetChildren() }) do
 		if type(f.drawnScale) == "number" and f:GetScript("OnUpdate") then
 			theirs = f
@@ -86,18 +90,6 @@ local function TurnOff(why)
 	state, reason = "off", why
 	Use(nil)
 	if WoWAIMap.Refresh == Refresh then WoWAIMap.Refresh = original end
-end
-
--- A WoW AI that raises its overlay above OpenMap's art handles OpenMap itself. Checked once:
--- frame levels can't be changed in combat, so not then. True if ours isn't needed.
-local function HandledByWoWAI()
-	if checkedNative or InCombatLockdown() then return false end
-	original()
-	FindTheirs()
-	local top = OpenMapAPI.ArtTopLevel()
-	if not theirs or type(top) ~= "number" then return false end
-	checkedNative = true
-	return theirs:GetFrameLevel() > top
 end
 
 ---------------------------------------------------------------------------
@@ -323,7 +315,6 @@ function Refresh()
 		return original()
 	end
 	Safely(function()
-		if HandledByWoWAI() then return TurnOff("this version of WoW AI supports OpenMap itself") end
 		FindTheirs()
 		Draw(Wanted())
 	end)

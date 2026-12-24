@@ -125,13 +125,24 @@ test('opened in combat: no frame level is touched until it ends', () => {
   noErrors(vm);
 });
 
-test('steps aside for a WoW AI that raises itself above OpenMap\'s art', () => {
-  const raising = MAP.replace('function M.Refresh()', 'function M.Refresh()\n\tif overlay and OpenMapAPI then overlay:SetFrameLevel(OpenMapAPI.ArtTopLevel() + 2) end');
+test('takes over from a WoW AI that draws above OpenMap\'s art itself (0.6.1 on), in and out of combat', () => {
+  const raising = MAP.replace('function M.Refresh()', 'function M.Refresh()\n\tif overlay and OpenMapAPI and not InCombatLockdown() then overlay:SetFrameLevel(OpenMapAPI.ArtTopLevel() + 2) end');
   assert.notEqual(raising, MAP);
   const vm = start({ map: raising });
-  assert.equal(vm.get('Overlay(1).shown'), 'true');
-  assert.equal(ours(vm), '');
-  assert.equal(vm.get('Pins(3)'), '');
+  assert.equal(vm.get('Overlay(1).level'), '2085'); // it did raise itself
+  const mine = (when) => {
+    assert.equal(vm.get('Overlay(1).shown'), 'false', when);
+    assert.equal(ours(vm), '500,350,1 -500,350,2 200,140,3', when);
+  };
+  mine('opened');
+  vm.run('WorldMapFrame:OnMapChanged()');
+  mine('its own hook drew again');
+  vm.run('SlashCmdList.WOWAIOPENMAP("")');
+  assert.match(vm.get('STUB.prints[#STUB.prints - 2]'), /on\. OpenMap's map in use: yes/);
+  vm.run(FIGHT);
+  assert.equal(vm.get('Pins(3)'), '600,160,1 -1400,160,2 0,-260,3');
+  vm.run('STUB.Fight(false)');
+  mine('after the fight');
   noErrors(vm);
 });
 
@@ -154,7 +165,7 @@ test('an error while drawing is reported once and gives the map back to WoW AI',
 test('/aiopenmap says how things are, on and off', () => {
   const vm = start();
   vm.run('SlashCmdList.WOWAIOPENMAP("")');
-  assert.match(vm.get('STUB.prints[#STUB.prints - 1]'), /3 pin\(s\), 2 line\(s\)\. Levels: art 2083, ours 2085, WoW AI's 2000/);
+  assert.match(vm.get('STUB.prints[#STUB.prints - 1]'), /3 pin\(s\), 2 line\(s\)\. Levels: art 2083, ours 2085, WoW AI's (2000|2085)/);
   assert.match(vm.get('STUB.prints[#STUB.prints]'), /in combat: 0 pin/);
 });
 
